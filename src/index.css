@@ -120,13 +120,13 @@ body {
   accent-color: var(--accent);
 }
 
-.color-picker {
+.colour-picker {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.color-picker input[type="color"] {
+.colour-picker input[type="color"] {
   width: 28px;
   height: 28px;
   padding: 0;
@@ -138,11 +138,11 @@ body {
   appearance: none;
 }
 
-.color-picker input[type="color"]::-webkit-color-swatch-wrapper {
+.colour-picker input[type="color"]::-webkit-color-swatch-wrapper {
   padding: 2px;
 }
 
-.color-picker input[type="color"]::-webkit-color-swatch {
+.colour-picker input[type="color"]::-webkit-color-swatch {
   border: none;
   border-radius: 4px;
 }

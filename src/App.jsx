@@ -85,8 +85,8 @@ function getBrushBBox(r) {
   return { x: minX - half, y: minY - half, w: maxX - minX + r.brushSize, h: maxY - minY + r.brushSize }
 }
 
-function pointNearBrushPath(px, py, r) {
-  const half = r.brushSize / 2
+function pointNearBrushPath(px, py, r, tolerance = 0) {
+  const half = r.brushSize / 2 + tolerance
   for (let i = 0; i < r.points.length; i++) {
     if (Math.hypot(px - r.points[i].x, py - r.points[i].y) <= half) return true
     if (i > 0) {
@@ -101,71 +101,23 @@ function pointNearBrushPath(px, py, r) {
   return false
 }
 
-function applyBrushEffect(ctx, canvas, r) {
+// Brush strokes always redact in the chosen colour
+function applyBrushEffect(ctx, r) {
   if (!r.points || r.points.length < 1) return
-  const color = r.mode === 'redact' ? (r.color || '#000') : r.mode === 'erase' ? '#fff' : null
-  if (color) {
-    ctx.save()
-    ctx.strokeStyle = color
-    ctx.lineWidth = r.brushSize
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    ctx.beginPath()
-    ctx.moveTo(r.points[0].x, r.points[0].y)
-    for (let i = 1; i < r.points.length; i++) ctx.lineTo(r.points[i].x, r.points[i].y)
-    if (r.points.length === 1) ctx.lineTo(r.points[0].x + 0.1, r.points[0].y)
-    ctx.stroke()
-    ctx.restore()
-    return
-  }
-  // blur mode
-  const bbox = getBrushBBox(r)
-  const m = (r.blurAmount || 20) * 3
-  const sx = Math.max(0, Math.floor(bbox.x - m))
-  const sy = Math.max(0, Math.floor(bbox.y - m))
-  const ex = Math.min(canvas.width, Math.ceil(bbox.x + bbox.w + m))
-  const ey = Math.min(canvas.height, Math.ceil(bbox.y + bbox.h + m))
-  const sw = ex - sx, sh = ey - sy
-  if (sw < 1 || sh < 1) return
-  const tmp = document.createElement('canvas')
-  tmp.width = sw; tmp.height = sh
-  const tc = tmp.getContext('2d')
-  if (supportsFilter) {
-    tc.filter = `blur(${r.blurAmount}px)`
-    tc.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh)
-    tc.filter = 'none'
-  } else {
-    tc.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh)
-    blurRegion(tc, tmp, 0, 0, sw, sh, r.blurAmount)
-  }
-  const mask = document.createElement('canvas')
-  mask.width = sw; mask.height = sh
-  const mc = mask.getContext('2d')
-  mc.strokeStyle = '#fff'
-  mc.lineWidth = r.brushSize
-  mc.lineCap = 'round'
-  mc.lineJoin = 'round'
-  mc.beginPath()
-  mc.moveTo(r.points[0].x - sx, r.points[0].y - sy)
-  for (let i = 1; i < r.points.length; i++) mc.lineTo(r.points[i].x - sx, r.points[i].y - sy)
-  if (r.points.length === 1) mc.lineTo(r.points[0].x - sx + 0.1, r.points[0].y - sy)
-  mc.stroke()
-  tc.globalCompositeOperation = 'destination-in'
-  tc.drawImage(mask, 0, 0)
-  ctx.drawImage(tmp, 0, 0, sw, sh, sx, sy, sw, sh)
-  if (r.chunky) {
-    const tmp2 = document.createElement('canvas')
-    tmp2.width = sw; tmp2.height = sh
-    const t2c = tmp2.getContext('2d')
-    drawChunky(t2c, 0, 0, sw, sh, r.chunkSize, r.seed)
-    t2c.globalCompositeOperation = 'destination-in'
-    t2c.drawImage(mask, 0, 0)
-    ctx.drawImage(tmp2, 0, 0, sw, sh, sx, sy, sw, sh)
-  }
+  ctx.save()
+  ctx.strokeStyle = r.colour || '#000'
+  ctx.lineWidth = r.brushSize
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.beginPath()
+  ctx.moveTo(r.points[0].x, r.points[0].y)
+  for (let i = 1; i < r.points.length; i++) ctx.lineTo(r.points[i].x, r.points[i].y)
+  ctx.stroke()
+  ctx.restore()
 }
 
 function applyEffect(ctx, canvas, r) {
-  if (r.type === 'brush') { applyBrushEffect(ctx, canvas, r); return }
+  if (r.type === 'brush') { applyBrushEffect(ctx, r); return }
   if (r.w < 2 || r.h < 2) return
   const angle = r.rotation || 0
   const cx = r.x + r.w / 2, cy = r.y + r.h / 2
@@ -173,7 +125,7 @@ function applyEffect(ctx, canvas, r) {
   ctx.translate(cx, cy); ctx.rotate(angle)
   clipShape(ctx, r.shape, -r.w / 2, -r.h / 2, r.w, r.h)
   ctx.clip()
-  if (r.mode === 'redact') { ctx.fillStyle = r.color || '#000'; ctx.fillRect(-r.w / 2, -r.h / 2, r.w, r.h) }
+  if (r.mode === 'redact') { ctx.fillStyle = r.colour || '#000'; ctx.fillRect(-r.w / 2, -r.h / 2, r.w, r.h) }
   else if (r.mode === 'erase') { ctx.fillStyle = '#fff'; ctx.fillRect(-r.w / 2, -r.h / 2, r.w, r.h) }
   else if (supportsFilter) {
     ctx.rotate(-angle); ctx.translate(-cx, -cy)
@@ -254,6 +206,8 @@ function getResizeInfo(handle, r) {
   return { fsx: fs.x, fsy: fs.y, rx: i.rx, ry: i.ry, ox: i.ox, oy: i.oy, angle }
 }
 
+const MODE_KEYS = { b: 'blur', r: 'redact', e: 'erase', p: 'brush' }
+
 const CURSORS = { tl: 'nwse-resize', tr: 'nesw-resize', bl: 'nesw-resize', br: 'nwse-resize', tc: 'ns-resize', bc: 'ns-resize', ml: 'ew-resize', mr: 'ew-resize' }
 
 function getRotHandlePos(region, hs) {
@@ -262,23 +216,40 @@ function getRotHandlePos(region, hs) {
   return rotPt(region.x + region.w / 2, region.y - hs * 5, cx, cy, angle)
 }
 
-function getDeletePos(region, hs) {
-  const angle = region.rotation || 0
-  const cx = region.x + region.w / 2, cy = region.y + region.h / 2
-  return rotPt(region.x + region.w, region.y - hs * 3.2, cx, cy, angle)
+const DELETE_RADIUS = 1.6 // multiples of the handle size
+const DELETE_HIT_RADIUS = 2.4
+
+// Delete button position. A stroke's button is kept inside the canvas so it can
+// always be tapped; strokes have no handles for it to cover.
+function getDeletePos(region, hs, canvasW, canvasH) {
+  if (region.type !== 'brush') {
+    const angle = region.rotation || 0
+    const cx = region.x + region.w / 2, cy = region.y + region.h / 2
+    return rotPt(region.x + region.w, region.y - hs * 3.2, cx, cy, angle)
+  }
+  const bb = getBrushBBox(region)
+  const m = hs * DELETE_RADIUS
+  return {
+    x: Math.max(m, Math.min(canvasW - m, bb.x + bb.w + hs * 2)),
+    y: Math.max(m, Math.min(canvasH - m, bb.y - hs * 2)),
+  }
+}
+
+function drawDeleteButton(ctx, del, hs) {
+  const dr = hs * DELETE_RADIUS
+  ctx.beginPath(); ctx.arc(del.x, del.y, dr, 0, Math.PI * 2); ctx.fillStyle = '#ef4444'; ctx.fill()
+  const cr = dr * 0.4
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = hs * 0.35
+  ctx.beginPath(); ctx.moveTo(del.x - cr, del.y - cr); ctx.lineTo(del.x + cr, del.y + cr)
+  ctx.moveTo(del.x + cr, del.y - cr); ctx.lineTo(del.x - cr, del.y + cr); ctx.stroke()
 }
 
 function drawHandlesUI(ctx, region, hs) {
+  const del = getDeletePos(region, hs, ctx.canvas.width, ctx.canvas.height)
   if (region.type === 'brush') {
     const bbox = getBrushBBox(region)
     strokePreview(ctx, 'rect', bbox.x, bbox.y, bbox.w, bbox.h)
-    const del = { x: bbox.x + bbox.w + hs * 2, y: bbox.y - hs * 2 }
-    const dr = hs * 1.6
-    ctx.beginPath(); ctx.arc(del.x, del.y, dr, 0, Math.PI * 2); ctx.fillStyle = '#ef4444'; ctx.fill()
-    const cr = dr * 0.4
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = hs * 0.35
-    ctx.beginPath(); ctx.moveTo(del.x - cr, del.y - cr); ctx.lineTo(del.x + cr, del.y + cr)
-    ctx.moveTo(del.x + cr, del.y - cr); ctx.lineTo(del.x - cr, del.y + cr); ctx.stroke()
+    drawDeleteButton(ctx, del, hs)
     return
   }
   const angle = region.rotation || 0
@@ -301,14 +272,7 @@ function drawHandlesUI(ctx, region, hs) {
   ctx.strokeStyle = '#5fb4e4'; ctx.lineWidth = hs * 0.3; ctx.setLineDash([]); ctx.stroke()
   ctx.beginPath(); ctx.arc(rh.x, rh.y, hs, 0, Math.PI * 2)
   ctx.fillStyle = '#5fb4e4'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = hs * 0.3; ctx.stroke()
-  // Delete button
-  const del = getDeletePos(region, hs)
-  const dr = hs * 1.6
-  ctx.beginPath(); ctx.arc(del.x, del.y, dr, 0, Math.PI * 2); ctx.fillStyle = '#ef4444'; ctx.fill()
-  const cr = dr * 0.4
-  ctx.strokeStyle = '#fff'; ctx.lineWidth = hs * 0.35
-  ctx.beginPath(); ctx.moveTo(del.x - cr, del.y - cr); ctx.lineTo(del.x + cr, del.y + cr)
-  ctx.moveTo(del.x + cr, del.y - cr); ctx.lineTo(del.x - cr, del.y + cr); ctx.stroke()
+  drawDeleteButton(ctx, del, hs)
 }
 
 // =============================================================
@@ -330,8 +294,11 @@ export default function App() {
   const [chunkSize, setChunkSize] = useState(16)
   const [shape, setShape] = useState('rect')
   const [brushSize, setBrushSize] = useState(20)
-  const [redactColor, setRedactColor] = useState('#000000')
+  const [redactColour, setRedactColour] = useState('#000000')
   const [showAbout, setShowAbout] = useState(false)
+  // Current tool settings, read by async detection and the document key handler
+  const settingsRef = useRef({})
+  settingsRef.current = { mode, shape, blurAmount, chunky, chunkSize, redactColour, showAbout }
   const [menuOpen, setMenuOpen] = useState(false)
   const [selectedId, _setSelectedId] = useState(null)
   const [cropping, _setCropping] = useState(false)
@@ -437,6 +404,9 @@ export default function App() {
   }, [])
 
 
+  // Brush mode cannot select, so drop any selection carried in from another mode
+  useEffect(() => { if (mode === 'brush') setSelectedId(null) }, [mode])
+
   // Render after every React update
   useEffect(() => { if (loaded) render() })
 
@@ -450,11 +420,10 @@ export default function App() {
         e.preventDefault()
         commitRegions(regionsRef.current.filter(r => r.id !== selectedIdRef.current))
         setSelectedId(null)
-      } else if (e.key === 'b' && document.activeElement === document.body) { setMode('blur') }
-      else if (e.key === 'r' && document.activeElement === document.body) { setMode('redact') }
-      else if (e.key === 'e' && document.activeElement === document.body) { setMode('erase') }
-      else if (e.key === 'p' && document.activeElement === document.body) { setMode('brush') }
-      else if (e.key === 'Escape') {
+      } else if (MODE_KEYS[e.key] && !e.ctrlKey && !e.metaKey && !e.altKey
+        && document.activeElement === document.body && !settingsRef.current.showAbout && !croppingRef.current) {
+        setMode(MODE_KEYS[e.key])
+      } else if (e.key === 'Escape') {
         if (croppingRef.current) { cropRef.current = null; setCropping(false); forceUpdate(n => n + 1) }
         setSelectedId(null)
       } else if (e.key === 'Alt') {
@@ -547,6 +516,8 @@ export default function App() {
   // --- Mouse: draw, move, resize ---
   const onMouseDown = (e) => {
     if (!imgRef.current) return
+    // Ignore right and middle clicks (touch points have no button)
+    if (e.button !== undefined && e.button !== 0) return
     const pos = getCoords(e), scale = getScale(), hs = 6 * scale, thr = hs * 1.5
 
     // Crop mode drag
@@ -557,12 +528,10 @@ export default function App() {
     }
 
     // Check selected region's delete button, rotation handle, and resize handles
-    const selReg = selectedIdRef.current ? regionsRef.current.find(r => r.id === selectedIdRef.current) : null
+    const selReg = selectedIdRef.current && mode !== 'brush' ? regionsRef.current.find(r => r.id === selectedIdRef.current) : null
     if (selReg) {
-      const del = selReg.type === 'brush'
-        ? (() => { const bb = getBrushBBox(selReg); return { x: bb.x + bb.w + hs * 2, y: bb.y - hs * 2 } })()
-        : getDeletePos(selReg, hs)
-      if (Math.hypot(pos.x - del.x, pos.y - del.y) < hs * 2.4) {
+      const del = getDeletePos(selReg, hs, canvasRef.current.width, canvasRef.current.height)
+      if (Math.hypot(pos.x - del.x, pos.y - del.y) < hs * DELETE_HIT_RADIUS) {
         commitRegions(regionsRef.current.filter(r => r.id !== selReg.id))
         setSelectedId(null); return
       }
@@ -582,11 +551,12 @@ export default function App() {
         }
       }
     }
-    // Check if clicking inside any region
-    for (let i = regionsRef.current.length - 1; i >= 0; i--) {
+    // Check if clicking inside any region. In Brush mode every press paints,
+    // so overlapping strokes do not grab the region underneath.
+    for (let i = mode === 'brush' ? -1 : regionsRef.current.length - 1; i >= 0; i--) {
       const r = regionsRef.current[i]
       if (r.type === 'brush') {
-        if (pointNearBrushPath(pos.x, pos.y, r)) {
+        if (pointNearBrushPath(pos.x, pos.y, r, hs)) {
           setSelectedId(r.id)
           dragRef.current = { type: 'moving', regionId: r.id, lastX: pos.x, lastY: pos.y }
           attachDrag(); return
@@ -604,9 +574,10 @@ export default function App() {
     // Start drawing new region
     setSelectedId(null)
     if (mode === 'brush') {
-      dragRef.current = { type: 'brushing', points: [pos], mode: 'redact', brushSize, blurAmount, chunky, chunkSize, color: redactColor, seed: Math.floor(Math.random() * 2 ** 32) }
+      // brushSize is in screen pixels; points are skipped until the pointer moves minStep
+      dragRef.current = { type: 'brushing', points: [pos], brushSize: brushSize * scale, colour: redactColour, minStep: 2 * scale }
     } else {
-      dragRef.current = { type: 'drawing', sx: pos.x, sy: pos.y, seed: Math.floor(Math.random() * 2 ** 32), mode, shape, blurAmount, chunky, chunkSize, color: redactColor }
+      dragRef.current = { type: 'drawing', sx: pos.x, sy: pos.y, seed: Math.floor(Math.random() * 2 ** 32), mode, shape, blurAmount, chunky, chunkSize, colour: redactColour }
     }
     attachDrag()
   }
@@ -618,10 +589,12 @@ export default function App() {
         cropRef.current = { x: Math.min(drag.sx, pos.x), y: Math.min(drag.sy, pos.y), w: Math.abs(pos.x - drag.sx), h: Math.abs(pos.y - drag.sy) }
         render()
       } else if (drag.type === 'drawing') {
-        render({ previewRegion: { id: '_p', x: Math.min(drag.sx, pos.x), y: Math.min(drag.sy, pos.y), w: Math.abs(pos.x - drag.sx), h: Math.abs(pos.y - drag.sy), mode: drag.mode, shape: drag.shape, blurAmount: drag.blurAmount, chunky: drag.chunky, chunkSize: drag.chunkSize, seed: drag.seed, color: drag.color } })
+        render({ previewRegion: { id: '_p', x: Math.min(drag.sx, pos.x), y: Math.min(drag.sy, pos.y), w: Math.abs(pos.x - drag.sx), h: Math.abs(pos.y - drag.sy), mode: drag.mode, shape: drag.shape, blurAmount: drag.blurAmount, chunky: drag.chunky, chunkSize: drag.chunkSize, seed: drag.seed, colour: drag.colour } })
       } else if (drag.type === 'brushing') {
+        const last = drag.points[drag.points.length - 1]
+        if (Math.hypot(pos.x - last.x, pos.y - last.y) < drag.minStep) return
         drag.points.push(pos)
-        render({ previewRegion: { id: '_bp', type: 'brush', points: drag.points, brushSize: drag.brushSize, mode: drag.mode, color: drag.color, blurAmount: drag.blurAmount, chunky: drag.chunky, chunkSize: drag.chunkSize, seed: drag.seed } })
+        render({ previewRegion: { id: '_bp', type: 'brush', points: drag.points, brushSize: drag.brushSize, colour: drag.colour } })
       } else if (drag.type === 'rotating') {
         const reg = regionsRef.current.find(r => r.id === drag.regionId)
         if (reg) {
@@ -666,15 +639,17 @@ export default function App() {
         if (crop.w >= 4 && crop.h >= 4) { cropRef.current = crop; forceUpdate(n => n + 1) }
         else { cropRef.current = null }
       } else if (drag.type === 'brushing') {
-        if (drag.points.length >= 1) {
-          const nr = { id: String(nextId++), type: 'brush', points: [...drag.points], brushSize: drag.brushSize, mode: drag.mode, color: drag.color, blurAmount: drag.blurAmount, chunky: drag.chunky, chunkSize: drag.chunkSize, seed: drag.seed, rotation: 0 }
-          commitRegions([...regionsRef.current, nr]); setSelectedId(nr.id)
+        // A press without movement only deselects. Strokes are not auto-selected,
+        // so the next stroke cannot hit this one's delete button.
+        if (drag.points.length >= 2) {
+          const nr = { id: String(nextId++), type: 'brush', points: [...drag.points], brushSize: drag.brushSize, colour: drag.colour }
+          commitRegions([...regionsRef.current, nr])
         }
       } else if (drag.type === 'drawing') {
         const pos = getCoords(e)
         const x = Math.min(drag.sx, pos.x), y = Math.min(drag.sy, pos.y), w = Math.abs(pos.x - drag.sx), h = Math.abs(pos.y - drag.sy)
         if (w >= 4 && h >= 4) {
-          const nr = { id: String(nextId++), x, y, w, h, mode: drag.mode, shape: drag.shape, blurAmount: drag.blurAmount, chunky: drag.chunky, chunkSize: drag.chunkSize, seed: drag.seed, rotation: 0, color: drag.color }
+          const nr = { id: String(nextId++), x, y, w, h, mode: drag.mode, shape: drag.shape, blurAmount: drag.blurAmount, chunky: drag.chunky, chunkSize: drag.chunkSize, seed: drag.seed, rotation: 0, colour: drag.colour }
           commitRegions([...regionsRef.current, nr]); setSelectedId(nr.id)
         }
       } else if (drag.type === 'moving' || drag.type === 'resizing' || drag.type === 'rotating') {
@@ -698,12 +673,10 @@ export default function App() {
   const onCanvasMouseMove = (e) => {
     if (dragRef.current.type !== 'none' || !canvasRef.current || !imgRef.current) return
     const canvas = canvasRef.current, pos = getCoords(e), scale = getScale(), hs = 6 * scale, thr = hs * 1.5
-    const selReg = selectedIdRef.current ? regionsRef.current.find(r => r.id === selectedIdRef.current) : null
+    const selReg = selectedIdRef.current && mode !== 'brush' ? regionsRef.current.find(r => r.id === selectedIdRef.current) : null
     if (selReg) {
-      const del = selReg.type === 'brush'
-        ? (() => { const bb = getBrushBBox(selReg); return { x: bb.x + bb.w + hs * 2, y: bb.y - hs * 2 } })()
-        : getDeletePos(selReg, hs)
-      if (Math.hypot(pos.x - del.x, pos.y - del.y) < hs * 2.4) { canvas.style.cursor = 'pointer'; return }
+      const del = getDeletePos(selReg, hs, canvas.width, canvas.height)
+      if (Math.hypot(pos.x - del.x, pos.y - del.y) < hs * DELETE_HIT_RADIUS) { canvas.style.cursor = 'pointer'; return }
       if (selReg.type !== 'brush') {
         const rh = getRotHandlePos(selReg, hs)
         if (Math.hypot(pos.x - rh.x, pos.y - rh.y) < thr) { canvas.style.cursor = 'grab'; return }
@@ -713,10 +686,10 @@ export default function App() {
         }
       }
     }
-    for (let i = regionsRef.current.length - 1; i >= 0; i--) {
+    for (let i = mode === 'brush' ? -1 : regionsRef.current.length - 1; i >= 0; i--) {
       const r = regionsRef.current[i]
       if (r.type === 'brush') {
-        if (pointNearBrushPath(pos.x, pos.y, r)) { canvas.style.cursor = 'move'; return }
+        if (pointNearBrushPath(pos.x, pos.y, r, hs)) { canvas.style.cursor = 'move'; return }
       } else {
         const rcx = r.x + r.w / 2, rcy = r.y + r.h / 2
         const lp = rotPt(pos.x, pos.y, rcx, rcy, -(r.rotation || 0))
@@ -792,6 +765,18 @@ export default function App() {
   }
   const cancelCrop = () => { cropRef.current = null; setCropping(false); forceUpdate(n => n + 1) }
 
+  // Settings for detected regions, read when the scan finishes. Brush mode has no
+  // rectangle effect of its own, so detected areas are redacted in the brush colour.
+  const detectedRegionProps = () => {
+    const st = settingsRef.current
+    return {
+      mode: st.mode === 'brush' ? 'redact' : st.mode,
+      shape: st.mode === 'brush' ? 'rect' : st.shape,
+      blurAmount: st.blurAmount, chunky: st.chunky, chunkSize: st.chunkSize, colour: st.redactColour,
+      seed: Math.floor(Math.random() * 2 ** 32), rotation: 0,
+    }
+  }
+
   const detectFaces = async () => {
     if (!imgRef.current || detecting) return
     if (!hasFaceDetector) {
@@ -841,7 +826,7 @@ export default function App() {
         id: String(nextId++),
         x: b.x - b.w * 0.1, y: b.y - b.h * 0.1,
         w: b.w * 1.2, h: b.h * 1.2,
-        mode, shape, blurAmount, chunky, chunkSize, color: redactColor, seed: Math.floor(Math.random() * 2 ** 32), rotation: 0,
+        ...detectedRegionProps(),
       }))
       commitRegions([...regionsRef.current, ...newRegions])
       showDetectMsg(`${allBoxes.length} face${allBoxes.length > 1 ? 's' : ''} found`)
@@ -880,7 +865,7 @@ export default function App() {
           id: String(nextId++),
           x: b.x0 - pad, y: b.y0 - pad,
           w: b.x1 - b.x0 + pad * 2, h: b.y1 - b.y0 + pad * 2,
-          mode, shape, blurAmount, chunky, chunkSize, color: redactColor, seed: Math.floor(Math.random() * 2 ** 32), rotation: 0,
+          ...detectedRegionProps(),
         }
       })
       commitRegions([...regionsRef.current, ...newRegions])
@@ -946,13 +931,13 @@ export default function App() {
             )}
             {(mode === 'redact' || mode === 'brush') && (
               <>
-                <label className="color-picker">Color: <input type="color" value={redactColor} onChange={(e) => setRedactColor(e.target.value)} /></label>
+                <label className="colour-picker">Colour: <input type="color" value={redactColour} onChange={(e) => setRedactColour(e.target.value)} /></label>
                 <div className="sep" />
               </>
             )}
             {mode === 'brush' && (
               <>
-                <label>Brush: <input type="range" min="4" max="100" value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} /> <span>{brushSize}px</span></label>
+                <label title="Brush size on screen">Brush: <input type="range" min="4" max="100" value={brushSize} onChange={(e) => setBrushSize(Number(e.target.value))} /> <span>{brushSize}px</span></label>
                 <div className="sep" />
               </>
             )}
@@ -1040,16 +1025,16 @@ export default function App() {
                 <li>A Gaussian blur averages each pixel with its neighbours, smearing out detail</li>
                 <li>The area is replaced with the blurred result</li>
               </ol>
-              <p>In <strong>Redact</strong> mode, the selected area is replaced with solid black for complete removal. Use <strong>Erase</strong> to paint areas white.</p>
+              <p>In <strong>Redact</strong> mode, the selected area is replaced with a solid colour of your choice for complete removal. <strong>Brush</strong> paints freehand redaction strokes in that colour. Use <strong>Erase</strong> to paint areas white.</p>
             </div>
             <div className="modal-section">
               <h3>How to use</h3>
               <ol>
                 <li>Open, drop, or paste (<strong>Ctrl+V</strong>) an image</li>
-                <li>Pick a mode: <strong>Blur</strong>, <strong>Redact</strong>, or <strong>Erase</strong></li>
-                <li>Pick a shape and drag to create regions</li>
+                <li>Pick a mode: <strong>Blur</strong> (<strong>B</strong>), <strong>Redact</strong> (<strong>R</strong>), <strong>Erase</strong> (<strong>E</strong>) or <strong>Brush</strong> (<strong>P</strong>)</li>
+                <li>Pick a shape and drag to create regions, or paint over areas with the brush</li>
                 <li>Use <strong>Detect Faces</strong> or <strong>Detect Emails</strong> to auto-find sensitive areas</li>
-                <li>Click a region to select it — drag to move, use handles to resize, or click the red button to delete</li>
+                <li>Click a region to select it — drag to move, use handles to resize, or click the red button to delete. Switch out of Brush mode to select strokes.</li>
                 <li>Hold <strong>Alt</strong> to preview the original image</li>
                 <li>Save the result (EXIF metadata is automatically removed)</li>
               </ol>
